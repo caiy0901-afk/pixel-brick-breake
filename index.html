@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>PIXEL BREAKER</title>
+<style>
+:root{color-scheme:dark}*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;background:#080a12;color:#e7faff;font-family:Consolas,"Courier New",monospace}.cabinet{width:min(96vw,840px);padding:16px;background:#101522;border:3px solid #252b40;box-shadow:0 0 12px #00eaff55,0 0 38px #ff36c755;border-radius:8px}.top{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0 0 10px;color:#00f0ff;font-size:clamp(11px,2vw,15px);letter-spacing:1px}.stats{display:flex;gap:clamp(8px,3vw,28px);flex-wrap:wrap}.stats b{color:#ffd84d}.stats span{color:#dffaff}.sound{font:inherit;color:#ff57cf;background:#211629;border:1px solid #ff57cf;padding:6px 10px;cursor:pointer}.screen{position:relative;width:100%;aspect-ratio:4/3;border:2px solid #00dff3;box-shadow:0 0 16px #00eaff77;overflow:hidden}canvas{display:block;width:100%;height:100%;image-rendering:pixelated}.help{text-align:center;color:#8492a9;font-size:12px;margin:10px 0 0}.help strong{color:#00eaff}@media(max-width:520px){.cabinet{padding:9px}.top{align-items:flex-start}.stats{gap:7px 12px}.help{font-size:10px}}
+</style>
+</head>
+<body><main class="cabinet"><header class="top"><div class="stats"><span>SCORE <b id="score">000000</b></span><span>HIGH SCORE <b id="high">000000</b></span><span>LIVES <b id="lives">3</b></span><span>LEVEL <b id="level">1</b></span></div><button class="sound" id="sound">♪ SOUND ON</button></header><div class="screen"><canvas id="game" width="800" height="600" aria-label="打磚塊遊戲畫面"></canvas></div><p class="help"><strong>← → / A D</strong> 移動　 <strong>滑鼠</strong> 控制　 <strong>SPACE / 點擊</strong> 發射　 <strong>P / ESC</strong> 暫停</p></main>
+<script>
+(()=>{'use strict';
+const canvas=document.querySelector('#game'),ctx=canvas.getContext('2d'),W=800,H=600;
+const ui={score:document.querySelector('#score'),high:document.querySelector('#high'),lives:document.querySelector('#lives'),level:document.querySelector('#level'),sound:document.querySelector('#sound')};
+const bgImage=new Image();bgImage.src='images/遊戲桌面.jpg';
+const turretImage=new Image();turretImage.src='images/turret.svg';
+const C={bg:'#080d20',cyan:'#00eaff',pink:'#ff3bc8',gold:'#ffd447',green:'#36f28b',blue:'#557dff',white:'#eafaff',metal:'#65738e'};
+let state='START',score=0,high=Number(localStorage.getItem('pixelBreakerHigh')||0),lives=3,level=1,muted=false,audio=null,last=0,keys={},bricks=[],balls=[],drops=[],particles=[],paddle,stageTimer=0,activeEffects={expand:0,slow:0};
+ui.high.textContent=fmt(high);
+function fmt(n){return String(n).padStart(6,'0')}function updateUI(){ui.score.textContent=fmt(score);ui.high.textContent=fmt(high);ui.lives.textContent=lives;ui.level.textContent=level}
+function sound(type){if(muted)return;try{if(!audio)audio=new(window.AudioContext||window.webkitAudioContext)();if(audio.state==='suspended')audio.resume();let now=audio.currentTime;const tone=(f,d,w='square',v=.07,delay=0)=>{let o=audio.createOscillator(),g=audio.createGain();o.type=w;o.frequency.setValueAtTime(f,now+delay);g.gain.setValueAtTime(v,now+delay);g.gain.exponentialRampToValueAtTime(.001,now+delay+d);o.connect(g);g.connect(audio.destination);o.start(now+delay);o.stop(now+delay+d)};if(type==='paddle')tone(330,.08,'square',.045);if(type==='brick')tone(540,.09,'square',.055);if(type==='power'){tone(660,.11);tone(880,.13,'square',.06,.1)}if(type==='life'){tone(190,.22,'sawtooth',.06);tone(130,.3,'sawtooth',.05,.18)}if(type==='clear'){[523,659,784,1046].forEach((f,i)=>tone(f,.19,'square',.055,i*.13))}}catch(_){}}
+ui.sound.onclick=()=>{muted=!muted;ui.sound.textContent=muted?'♪ SOUND OFF':'♪ SOUND ON';if(!muted)sound('power')};
+function resetPaddle(){paddle={x:W/2-56,y:H-104,w:112,h:76,speed:520}}
+function attachBall(){balls=[{x:paddle.x+paddle.w/2,y:paddle.y-10,vx:0,vy:0,r:8,stuck:true}]}
+// 三組關卡矩陣：0 空位、1 普通磚、2 二擊強化磚、3 不可破壞金屬磚。
+const layouts=[
+[[1,1,1,1,1,1,1,1,1,1,1,1],[1,2,1,1,2,1,1,2,1,1,2,1],[1,1,1,2,1,1,1,1,2,1,1,1],[0,1,1,1,1,2,2,1,1,1,1,0]],
+[[0,0,0,0,1,1,1,1,0,0,0,0],[0,0,0,1,2,1,1,2,1,0,0,0],[0,0,1,1,1,2,2,1,1,1,0,0],[0,1,1,2,1,1,1,1,2,1,1,0],[1,1,1,1,1,3,3,1,1,1,1,1]],
+[[1,2,1,3,1,2,2,1,3,1,2,1],[2,1,2,1,2,1,1,2,1,2,1,2],[1,2,3,2,1,2,2,1,2,3,2,1],[2,1,2,1,2,1,1,2,1,2,1,2],[1,2,1,2,1,2,2,1,2,1,2,1]]
+];
+function loadLevel(){bricks=[];const mat=layouts[(level-1)%layouts.length],bw=58,bh=24,gap=7,startX=(W-(12*bw+11*gap))/2,startY=78;mat.forEach((row,r)=>row.forEach((v,c)=>{if(v)bricks.push({x:startX+c*(bw+gap),y:startY+r*(bh+gap),w:bw,h:bh,hp:v===2?2:1,type:v})}))}
+function cleanGame(){score=0;lives=3;level=1;drops=[];particles=[];balls=[];activeEffects={expand:0,slow:0};resetPaddle();attachBall();loadLevel();updateUI()}
+function begin(){if(state==='START'||state==='GAME_OVER'){cleanGame();state='PLAYING'}else if(state==='PLAYING'&&balls.some(b=>b.stuck)){for(const b of balls)if(b.stuck){b.stuck=false;b.vx=(Math.random()-.5)*220;b.vy=-350}sound('paddle')}}
+function launch(){if(state==='START'||state==='GAME_OVER'){begin();return}if(state==='PLAYING'&&balls.some(b=>b.stuck))begin()}
+function pause(){if(state==='PLAYING')state='PAUSED';else if(state==='PAUSED')state='PLAYING'}
+window.addEventListener('keydown',e=>{if(['ArrowLeft','ArrowRight',' ','Escape'].includes(e.key))e.preventDefault();keys[e.key.toLowerCase()]=true;if(e.key===' '){if(state==='PAUSED')return;launch()}if(e.key.toLowerCase()==='p'||e.key==='Escape')pause()});window.addEventListener('keyup',e=>keys[e.key.toLowerCase()]=false);
+canvas.addEventListener('mousemove',e=>{let r=canvas.getBoundingClientRect(),x=(e.clientX-r.left)/r.width*W;paddle.x=clamp(x-paddle.w/2,0,W-paddle.w)});canvas.addEventListener('click',launch);canvas.addEventListener('touchmove',e=>{e.preventDefault();let r=canvas.getBoundingClientRect(),x=(e.touches[0].clientX-r.left)/r.width*W;paddle.x=clamp(x-paddle.w/2,0,W-paddle.w)},{passive:false});
+function clamp(v,a,b){return Math.max(a,Math.min(b,v))}
+// 圓形與矩形 AABB 碰撞：取距離圓心最近的矩形點，再比較距離平方與半徑平方。
+function circleRect(b,r){let nx=clamp(b.x,r.x,r.x+r.w),ny=clamp(b.y,r.y,r.y+r.h),dx=b.x-nx,dy=b.y-ny;return dx*dx+dy*dy<b.r*b.r}
+function burst(x,y,color){for(let i=0,n=8+Math.floor(Math.random()*5);i<n;i++)particles.push({x,y,vx:(Math.random()-.5)*210,vy:(Math.random()-.7)*210,size:3+Math.random()*4,life:.45+Math.random()*.35,max:.8,color})}
+function spawnDrop(x,y){if(Math.random()<.15){let t=['EXPAND','MULTI','SLOW'][Math.floor(Math.random()*3)];drops.push({x,y,w:34,h:18,vy:110,type:t})}}
+function activate(t){sound('power');if(t==='EXPAND'){activeEffects.expand=10;paddle.w=165}else if(t==='SLOW'){activeEffects.slow=8;balls.forEach(b=>{b.vx*=.78;b.vy*=.78})}else{let add=[];for(const b of balls.filter(q=>!q.stuck).slice(0,2)){add.push({x:b.x,y:b.y,vx:-b.vx,vy:b.vy,r:b.r,stuck:false})}balls.push(...add)}}
+function loseLife(){lives--;sound('life');updateUI();if(lives<=0){state='GAME_OVER';high=Math.max(high,score);localStorage.setItem('pixelBreakerHigh',high);updateUI()}else{resetPaddle();attachBall()}}
+function step(dt){if(state==='PLAYING'){
+ let dir=(keys.arrowright||keys.d?1:0)-(keys.arrowleft||keys.a?1:0);paddle.x=clamp(paddle.x+dir*paddle.speed*dt,0,W-paddle.w);
+ if(activeEffects.expand>0){activeEffects.expand-=dt;if(activeEffects.expand<=0){paddle.w=112;paddle.x=clamp(paddle.x,0,W-paddle.w)}}if(activeEffects.slow>0)activeEffects.slow-=dt;
+ for(const b of balls){if(b.stuck){b.x=paddle.x+paddle.w/2;b.y=paddle.y-10;continue}let speedFactor=activeEffects.slow>0?1:1.0;b.x+=b.vx*dt*speedFactor;b.y+=b.vy*dt*speedFactor;
+ if(b.x-b.r<0){b.x=b.r;b.vx=Math.abs(b.vx)}if(b.x+b.r>W){b.x=W-b.r;b.vx=-Math.abs(b.vx)}if(b.y-b.r<0){b.y=b.r;b.vy=Math.abs(b.vy)}
+ if(b.vy>0&&circleRect(b,paddle)){let hit=(b.x-(paddle.x+paddle.w/2))/(paddle.w/2),speed=Math.max(360,Math.hypot(b.vx,b.vy)),angle=hit*1.05;b.y=paddle.y-b.r;b.vx=speed*Math.sin(angle);b.vy=-speed*Math.cos(angle);if(Math.abs(b.vx)<55)b.vx=(b.vx<0?-55:55);sound('paddle')}
+ for(let i=bricks.length-1;i>=0;i--){let r=bricks[i];if(r.type===3){if(circleRect(b,r)){let cx=b.x-r.x-r.w/2,cy=b.y-r.y-r.h/2;if(Math.abs(cx/r.w)>Math.abs(cy/r.h))b.vx*=-1;else b.vy*=-1;b.x+=b.vx*dt*2;b.y+=b.vy*dt*2;sound('paddle');break}continue}if(circleRect(b,r)){let px=b.x-b.vx*dt,py=b.y-b.vy*dt;if(px+b.r<=r.x||px-b.r>=r.x+r.w)b.vx*=-1;else b.vy*=-1;r.hp--;sound('brick');if(r.hp<=0){burst(r.x+r.w/2,r.y+r.h/2,r.type===2?C.gold:[C.cyan,C.pink,C.green,C.blue][Math.floor(Math.random()*4)]);score+=r.type===2?25:10;spawnDrop(r.x+r.w/2,r.y);bricks.splice(i,1);updateUI()}break}}
+ }balls=balls.filter(b=>b.y-b.r<H+2);if(!balls.length)loseLife();
+ for(let i=drops.length-1;i>=0;i--){let d=drops[i];d.y+=d.vy*dt;if(circleRect({x:d.x,y:d.y,r:9},paddle)){activate(d.type);drops.splice(i,1)}else if(d.y>H+20)drops.splice(i,1)}
+ if(bricks.every(b=>b.type===3)){state='STAGE_CLEAR';stageTimer=2.3;sound('clear')}
+ }else if(state==='STAGE_CLEAR'){stageTimer-=dt;if(stageTimer<=0){level++;resetPaddle();attachBall();loadLevel();state='PLAYING';updateUI()}}
+ for(let i=particles.length-1;i>=0;i--){let p=particles[i];p.x+=p.vx*dt;p.y+=p.vy*dt;p.life-=dt;if(p.life<=0)particles.splice(i,1)}
+}
+function draw(){if(bgImage.complete&&bgImage.naturalWidth){ctx.drawImage(bgImage,0,0,W,H)}else{ctx.fillStyle=C.bg;ctx.fillRect(0,0,W,H);ctx.strokeStyle='#142642';ctx.lineWidth=1;for(let x=0;x<W;x+=32){ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x,H);ctx.stroke()}for(let y=0;y<H;y+=32){ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(W,y);ctx.stroke()}}ctx.fillStyle='#06112622';ctx.fillRect(0,0,W,H)
+ for(const r of bricks){ctx.fillStyle=r.type===3?C.metal:r.type===2?(r.hp===2?C.gold:'#d89532'):[C.cyan,C.pink,C.green,C.blue][Math.floor((r.x+r.y)/70)%4];ctx.fillRect(r.x,r.y,r.w,r.h);ctx.fillStyle='#ffffff35';ctx.fillRect(r.x+3,r.y+3,r.w-6,3);ctx.fillStyle='#03081766';ctx.fillRect(r.x+3,r.y+r.h-5,r.w-6,2);if(r.type===2&&r.hp===1){ctx.strokeStyle='#422514';ctx.beginPath();ctx.moveTo(r.x+22,r.y+5);ctx.lineTo(r.x+29,r.y+12);ctx.lineTo(r.x+25,r.y+19);ctx.stroke()}if(r.type===3){ctx.strokeStyle='#aebbd0';ctx.strokeRect(r.x+3,r.y+3,r.w-6,r.h-6)}}
+ if(turretImage.complete&&turretImage.naturalWidth){ctx.drawImage(turretImage,paddle.x,paddle.y,paddle.w,paddle.h)}else{ctx.fillStyle=C.pink;ctx.fillRect(paddle.x,paddle.y+paddle.h-14,paddle.w,14)}
+ for(const b of balls){ctx.fillStyle=C.white;ctx.shadowColor=C.cyan;ctx.shadowBlur=12;ctx.fillRect(b.x-b.r,b.y-b.r,b.r*2,b.r*2);ctx.shadowBlur=0}
+ for(const d of drops){ctx.fillStyle=d.type==='EXPAND'?C.green:d.type==='MULTI'?C.pink:C.blue;ctx.fillRect(d.x-d.w/2,d.y-d.h/2,d.w,d.h);ctx.fillStyle='#06101e';ctx.font='bold 10px monospace';ctx.textAlign='center';ctx.fillText(d.type==='EXPAND'?'EXT':d.type==='MULTI'?'x3':'SLW',d.x,d.y+3)}
+ for(const p of particles){ctx.globalAlpha=Math.max(0,p.life/p.max);ctx.fillStyle=p.color;ctx.fillRect(p.x,p.y,p.size,p.size)}ctx.globalAlpha=1;
+ if(state!=='PLAYING'){ctx.fillStyle='#050916c9';ctx.fillRect(0,0,W,H);ctx.textAlign='center';ctx.shadowColor=C.cyan;ctx.shadowBlur=15;ctx.fillStyle=C.cyan;ctx.font='bold 42px monospace';let title=state==='START'?'PIXEL BREAKER':state==='PAUSED'?'PAUSED':state==='STAGE_CLEAR'?'STAGE CLEAR!':'GAME OVER';ctx.fillText(title,W/2,H/2-30);ctx.shadowBlur=0;ctx.fillStyle=C.white;ctx.font='18px monospace';let sub=state==='START'?'PRESS SPACE OR CLICK TO START':state==='PAUSED'?'PRESS P OR ESC TO RESUME':state==='STAGE_CLEAR'?'GET READY FOR THE NEXT LEVEL':`FINAL SCORE  ${fmt(score)}   •   CLICK OR SPACE TO RESTART`;ctx.fillText(sub,W/2,H/2+20);if(state==='START'){ctx.fillStyle=C.gold;ctx.font='14px monospace';ctx.fillText('BREAK BRICKS • CATCH POWER-UPS • HAVE FUN',W/2,H/2+65)}}
+}
+function frame(t){let dt=Math.min((t-last)/1000||0,.033);last=t;step(dt);draw();requestAnimationFrame(frame)}cleanGame();state='START';requestAnimationFrame(frame);
+})();
+</script></body></html>
+
+
+
+
+
